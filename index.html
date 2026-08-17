@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>今日待办</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <!-- ============ 主悬浮窗模式（纯显示） ============ -->
+    <div id="main-mode" class="mode-main hidden">
+      <div id="main-toolbar" class="toolbar">
+        <span class="toolbar-date" id="main-date"></span>
+        <div class="toolbar-actions">
+          <button id="btn-dots" class="icon-btn" title="更多操作">&#8942;</button>
+        </div>
+      </div>
+
+      <div id="add-bar" class="add-bar hidden">
+        <input id="todo-input" type="text" placeholder="添加待办，回车确认" maxlength="200" />
+        <button id="btn-add-ok" class="mini-btn ok" title="添加">&#10003;</button>
+        <button id="btn-add-cancel" class="mini-btn" title="取消">&#10005;</button>
+      </div>
+
+      <ul id="todo-list" class="todo-list"></ul>
+      <div id="empty-hint" class="empty-hint hidden">今天还没有任务</div>
+
+      <div id="dots-menu" class="dots-menu hidden">
+        <button data-action="add">＋ 添加待办</button>
+        <button data-action="settings">&#9881; 设置</button>
+        <button data-action="hide">&mdash; 隐藏</button>
+        <button data-action="quit">&#10005; 退出</button>
+      </div>
+    </div>
+
+    <!-- ============ 设置面板模式（主控制面板） ============ -->
+    <div id="settings-mode" class="mode-settings hidden">
+      <header class="s-header">
+        <span class="s-title">今日待办 &#183; 设置</span>
+        <button id="btn-s-close" class="icon-btn" title="收起">&#10005;</button>
+      </header>
+
+      <div class="s-add-row">
+        <input id="s-input" type="text" placeholder="添加新待办…" maxlength="200" />
+        <button id="s-btn-add" class="mini-btn ok" title="添加">＋</button>
+      </div>
+
+      <ul id="s-list" class="s-list"></ul>
+
+      <div class="s-section">
+        <div class="s-row">
+          <label>字号</label>
+          <input id="s-font" type="range" min="10" max="28" step="1" />
+          <span id="s-font-val" class="s-val"></span>
+        </div>
+        <div class="s-row">
+          <label>透明度</label>
+          <input id="s-opacity" type="range" min="30" max="100" step="5" />
+          <span id="s-opacity-val" class="s-val"></span>
+        </div>
+        <div class="s-row">
+          <label>窗口置顶</label>
+          <label class="switch"><input type="checkbox" id="s-top" /><span class="slider"></span></label>
+        </div>
+        <div class="s-row">
+          <label>全屏游戏自动隐藏</label>
+          <label class="switch"><input type="checkbox" id="s-fs" /><span class="slider"></span></label>
+        </div>
+        <div class="s-row">
+          <label>开机自启</label>
+          <label class="switch"><input type="checkbox" id="s-autostart" /><span class="slider"></span></label>
+        </div>
+        <div class="s-row s-footer-row">
+          <button id="s-clear-done" class="link-btn">清除已完成</button>
+          <span id="s-count" class="s-val"></span>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

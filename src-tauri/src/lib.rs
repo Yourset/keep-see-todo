@@ -1,0 +1,336 @@
+//! keep-see-todo: 今日待办悬浮窗后端
+
+mod fullscreen;
+
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State,
+};
+use tauri_plugin_autostart::ManagerExt;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Todo {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub font_size: f32,
+    pub always_on_top: bool,
+    pub auto_hide_fullscreen: bool,
+    pub autostart: bool,
+    pub opacity: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            font_size: 13.0,
+            always_on_top: true,
+            auto_hide_fullscreen: true,
+            autostart: false,
+            opacity: 0.95,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppStateData {
+    pub todos: Vec<Todo>,
+    pub settings: Settings,
+}
+
+impl Default for AppStateData {
+    fn default() -> Self {
+        Self {
+            todos: Vec::new(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+pub struct AppState(pub Mutex<AppStateData>);
+
+fn state_path(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .app_data_dir()
+        .expect("failed to resolve app data dir")
+        .join("state.json")
+}
+
+fn load_from_disk(app: &AppHandle) -> AppStateData {
+    let path = state_path(app);
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_to_disk(app: &AppHandle, data: &AppStateData) {
+    let path = state_path(app);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(data) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+fn snapshot(state: &State<'_, AppState>) -> AppStateData {
+    state.0.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn load_state(state: State<AppState>) -> AppStateData {
+    snapshot(&state)
+}
+
+#[tauri::command]
+fn save_state(app: AppHandle, state: State<AppState>, data: AppStateData) {
+    *state.0.lock().unwrap() = data.clone();
+    save_to_disk(&app, &data);
+}
+
+#[tauri::command]
+fn set_always_on_top(app: AppHandle, state: State<AppState>, on: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_always_on_top(on).map_err(|e| e.to_string())?;
+    }
+    state.0.lock().unwrap().settings.always_on_top = on;
+    let data = snapshot(&state);
+    save_to_disk(&app, &data);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_auto_hide_fullscreen(app: AppHandle, state: State<AppState>, on: bool) {
+    state.0.lock().unwrap().settings.auto_hide_fullscreen = on;
+    let data = snapshot(&state);
+    save_to_disk(&app, &data);
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, state: State<AppState>, on: bool) -> Result<bool, String> {
+    let launcher = app.autolaunch();
+    if on {
+        launcher.enable().map_err(|e| e.to_string())?;
+    } else {
+        launcher.disable().map_err(|e| e.to_string())?;
+    }
+    let enabled = launcher.is_enabled().unwrap_or(false);
+    state.0.lock().unwrap().settings.autostart = enabled;
+    let data = snapshot(&state);
+    save_to_disk(&app, &data);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn show_settings(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn notify_state_changed(app: AppHandle) {
+    let _ = app.emit("state-changed", ());
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg(windows)]
+fn current_boot_tick() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    Some(unsafe { GetTickCount64() })
+}
+
+#[cfg(not(windows))]
+fn current_boot_tick() -> Option<u64> {
+    None
+}
+
+fn boot_tick_path(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .app_data_dir()
+        .expect("failed to resolve app data dir")
+        .join("boot_tick")
+}
+
+fn read_boot_tick(app: &AppHandle) -> Option<u64> {
+    std::fs::read_to_string(boot_tick_path(app))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+fn write_boot_tick(app: &AppHandle, tick: u64) {
+    let path = boot_tick_path(app);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, tick.to_string());
+}
+
+/// 将窗口定位到主屏（测试屏）中央。
+/// 屏幕约定：主屏 (0,0) 为轩轩的「屏幕2」（测试屏），左侧 (-2560,0) 为开发屏。
+fn place_on_primary(app: &AppHandle, label: &str) {
+    let Ok(monitors) = app.available_monitors() else { return };
+    let target = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitors.first().cloned());
+    let Some(target) = target else { return };
+    let Some(win) = app.get_webview_window(label) else { return };
+    let pos = *target.position();
+    let size = *target.size();
+    if let Ok(wsize) = win.outer_size() {
+        let x = pos.x + (size.width as i32 - wsize.width as i32) / 2;
+        let y = pos.y + (size.height as i32 - wsize.height as i32) / 2;
+        let _ = win.set_position(tauri::PhysicalPosition::new(x.max(pos.x), y.max(pos.y)));
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let add = MenuItem::with_id(app, "add", "添加待办", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "显示/隐藏", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&add, &settings, &toggle, &quit])?;
+
+    TrayIconBuilder::with_id("main-tray")
+        .icon(app.default_window_icon().cloned().expect("default icon"))
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "add" => {
+                let _ = app.emit("tray-add-todo", ());
+                toggle_main_window(app);
+            }
+            "settings" => show_settings(app.clone()),
+            "toggle" => toggle_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(tauri_plugin_window_state::StateFlags::all())
+                .build(),
+        )
+        .manage(AppState(Mutex::new(AppStateData::default())))
+        .setup(|app| {
+            {
+                let state = app.state::<AppState>();
+                *state.0.lock().unwrap() = load_from_disk(app.handle());
+            }
+
+            let settings = {
+                let state = app.state::<AppState>();
+                snapshot(&state).settings
+            };
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_always_on_top(settings.always_on_top);
+            }
+            if settings.autostart {
+                let _ = app.autolaunch().enable();
+            }
+
+            let _ = setup_tray(app.handle());
+
+            // 设置窗口默认隐藏（window-state 插件可能恢复为可见，这里强制隐藏）
+            if let Some(sw) = app.get_webview_window("settings") {
+                let _ = sw.hide();
+            }
+
+            // 电脑重启检测：GetTickCount64 在系统重启后归零。
+            // 电脑重启过 -> 窗口回到主屏（测试屏）中央；否则保持 window-state 恢复的上次位置。
+            let system_restarted = match current_boot_tick() {
+                Some(cur) => {
+                    let last = read_boot_tick(app.handle());
+                    let restarted = last.map_or(false, |l| cur < l);
+                    let _ = write_boot_tick(app.handle(), cur);
+                    restarted
+                }
+                None => false,
+            };
+            if system_restarted {
+                for label in ["main", "settings"] {
+                    let handle = app.handle().clone();
+                    let label = label.to_string();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        place_on_primary(&handle, &label);
+                    });
+                }
+            }
+
+            fullscreen::spawn_fullscreen_watcher(app.handle().clone());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_state,
+            save_state,
+            set_always_on_top,
+            set_auto_hide_fullscreen,
+            set_autostart,
+            get_autostart,
+            show_settings,
+            notify_state_changed,
+            quit_app
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
