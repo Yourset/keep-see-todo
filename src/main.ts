@@ -94,7 +94,7 @@ function buildTodoRow(
   span.textContent = todo.text;
   if (opts.editable) {
     span.title = "双击编辑";
-    span.addEventListener("dblclick", () => startEdit(li, span, todo));
+    span.addEventListener("dblclick", () => startEdit(span, todo));
   }
 
   const del = document.createElement("button");
@@ -111,7 +111,7 @@ function buildTodoRow(
   return li;
 }
 
-function startEdit(li: HTMLElement, span: HTMLElement, todo: Todo) {
+function startEdit(span: HTMLElement, todo: Todo) {
   const input = document.createElement("input");
   input.className = "todo-edit";
   input.value = todo.text;
@@ -222,7 +222,7 @@ function initMainMode() {
   });
 
   const addBar = $("#add-bar");
-  const input = $("#todo-input");
+  const input = $("#todo-input") as HTMLInputElement;
   function commitAdd() {
     const text = input.value.trim();
     if (!text) return;
@@ -284,7 +284,7 @@ function initSettingsMode() {
   setupDrag($("#settings-mode"));
 
   // 添加
-  const sInput = $("#s-input");
+  const sInput = $("#s-input") as HTMLInputElement;
   const addS = () => {
     const text = sInput.value.trim();
     if (!text) return;
