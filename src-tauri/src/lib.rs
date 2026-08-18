@@ -59,7 +59,11 @@ impl Default for AppStateData {
     }
 }
 
-pub struct AppState(pub Mutex<AppStateData>);
+pub struct AppState {
+    pub data: Mutex<AppStateData>,
+    /// 是否已从磁盘加载过（懒加载防竞态：前端 load_state 可能早于 setup）
+    pub loaded: std::sync::atomic::AtomicBool,
+}
 
 fn state_path(app: &AppHandle) -> std::path::PathBuf {
     app.path()
@@ -87,17 +91,25 @@ fn save_to_disk(app: &AppHandle, data: &AppStateData) {
 }
 
 fn snapshot(state: &State<'_, AppState>) -> AppStateData {
-    state.0.lock().unwrap().clone()
+    state.data.lock().unwrap().clone()
 }
 
 #[tauri::command]
-fn load_state(state: State<AppState>) -> AppStateData {
+fn load_state(app: AppHandle, state: State<AppState>) -> AppStateData {
+    if !state.loaded.load(std::sync::atomic::Ordering::SeqCst) {
+        // setup 尚未完成内存加载（双窗口页面加载竞态），此处直接懒加载
+        let mut data = state.data.lock().unwrap();
+        *data = load_from_disk(&app);
+        drop(data);
+        state.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     snapshot(&state)
 }
 
 #[tauri::command]
 fn save_state(app: AppHandle, state: State<AppState>, data: AppStateData) {
-    *state.0.lock().unwrap() = data.clone();
+    *state.data.lock().unwrap() = data.clone();
+    state.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
     save_to_disk(&app, &data);
 }
 
@@ -106,7 +118,7 @@ fn set_always_on_top(app: AppHandle, state: State<AppState>, on: bool) -> Result
     if let Some(win) = app.get_webview_window("main") {
         win.set_always_on_top(on).map_err(|e| e.to_string())?;
     }
-    state.0.lock().unwrap().settings.always_on_top = on;
+    state.data.lock().unwrap().settings.always_on_top = on;
     let data = snapshot(&state);
     save_to_disk(&app, &data);
     Ok(())
@@ -114,7 +126,7 @@ fn set_always_on_top(app: AppHandle, state: State<AppState>, on: bool) -> Result
 
 #[tauri::command]
 fn set_auto_hide_fullscreen(app: AppHandle, state: State<AppState>, on: bool) {
-    state.0.lock().unwrap().settings.auto_hide_fullscreen = on;
+    state.data.lock().unwrap().settings.auto_hide_fullscreen = on;
     let data = snapshot(&state);
     save_to_disk(&app, &data);
 }
@@ -128,7 +140,7 @@ fn set_autostart(app: AppHandle, state: State<AppState>, on: bool) -> Result<boo
         launcher.disable().map_err(|e| e.to_string())?;
     }
     let enabled = launcher.is_enabled().unwrap_or(false);
-    state.0.lock().unwrap().settings.autostart = enabled;
+    state.data.lock().unwrap().settings.autostart = enabled;
     let data = snapshot(&state);
     save_to_disk(&app, &data);
     Ok(enabled)
@@ -274,11 +286,15 @@ pub fn run() {
                 .with_state_flags(tauri_plugin_window_state::StateFlags::all())
                 .build(),
         )
-        .manage(AppState(Mutex::new(AppStateData::default())))
+        .manage(AppState {
+            data: Mutex::new(AppStateData::default()),
+            loaded: std::sync::atomic::AtomicBool::new(false),
+        })
         .setup(|app| {
             {
                 let state = app.state::<AppState>();
-                *state.0.lock().unwrap() = load_from_disk(app.handle());
+                *state.data.lock().unwrap() = load_from_disk(app.handle());
+                state.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
             }
 
             let settings = {

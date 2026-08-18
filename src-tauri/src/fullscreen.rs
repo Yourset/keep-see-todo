@@ -66,7 +66,7 @@ mod imp {
         let Some(app) = APP.get() else { return };
         let enabled = app
             .state::<crate::AppState>()
-            .0
+            .data
             .lock()
             .unwrap()
             .settings
