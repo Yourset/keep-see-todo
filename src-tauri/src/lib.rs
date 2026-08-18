@@ -154,6 +154,12 @@ fn notify_state_changed(app: AppHandle) {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    // 退出前把内存状态落盘，避免最后一次操作丢失
+    {
+        let state = app.state::<AppState>();
+        let data = snapshot(&state);
+        save_to_disk(&app, &data);
+    }
     app.exit(0);
 }
 
