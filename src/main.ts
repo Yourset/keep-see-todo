@@ -139,6 +139,7 @@ function render() {
     $("#s-count").textContent = countText();
   } else {
     renderMainList();
+
   }
 }
 
