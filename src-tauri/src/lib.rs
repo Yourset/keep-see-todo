@@ -342,6 +342,15 @@ pub fn run() {
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // 主窗口任何「关闭」操作（Alt+F4 / 系统关闭）一律改为隐藏到托盘，不销毁窗口
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             load_state,
             save_state,
