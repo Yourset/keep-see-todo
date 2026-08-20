@@ -238,6 +238,34 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
+/// 给窗口应用 WS_EX_TOOLWINDOW 样式：彻底不进任务栏/Alt+Tab（Windows 原生机制，比 skipTaskbar 配置可靠）。
+/// 主悬浮窗「不当作窗口」，只通过托盘管理。
+#[cfg(windows)]
+fn apply_toolwindow(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        // 清除 APPWINDOW（强制任务栏按钮，会压过 TOOLWINDOW）+ 设置 TOOLWINDOW（不进任务栏）
+        let new_style = (style & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize);
+        if new_style != style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
+            // 强制通知系统重算窗口样式（任务栏按钮才会被移除）
+            let _ = SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let add = MenuItem::with_id(app, "add", "添加待办", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
@@ -304,6 +332,23 @@ pub fn run() {
 
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_always_on_top(settings.always_on_top);
+                // 主窗口应用 TOOLWINDOW 样式：不进任务栏（Windows 原生机制，最可靠）
+                #[cfg(windows)]
+                {
+                    if let Ok(h) = win.hwnd() {
+                        apply_toolwindow(h.0);
+                    }
+                    // 延迟兜底：等窗口完全注册到任务栏后再设一次 + 刷新
+                    let handle = app.handle().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        if let Some(w2) = handle.get_webview_window("main") {
+                            if let Ok(h2) = w2.hwnd() {
+                                apply_toolwindow(h2.0);
+                            }
+                        }
+                    });
+                }
             }
             if settings.autostart {
                 let _ = app.autolaunch().enable();
